@@ -125,18 +125,26 @@ func (p *Plugin) Stop(ctx context.Context) error {
 
 func (p *Plugin) handler() func(ctx context.Context, request events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
 	return func(ctx context.Context, request events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
-		reqProto := p.getProtoReq(request)
+		var body requestBody
+		defer body.removeUploads(p.log)
+		if err := body.parse(&request); err != nil {
+			return events.APIGatewayV2HTTPResponse{StatusCode: http.StatusBadRequest}, nil
+		}
+
+		reqProto := p.getProtoReq(&request)
 		defer p.putProtoReq(reqProto)
 
 		pld := p.getPld()
 		defer p.putPld(pld)
-		rp, err := proto.Marshal(reqProto)
+		var err error
+		pld.Body, err = body.encode(reqProto)
+		if err != nil {
+			return events.APIGatewayV2HTTPResponse{StatusCode: http.StatusInternalServerError}, nil
+		}
+		pld.Context, err = proto.Marshal(reqProto)
 		if err != nil {
 			return events.APIGatewayV2HTTPResponse{Body: err.Error(), StatusCode: 500}, nil
 		}
-
-		pld.Body = []byte(request.Body)
-		pld.Context = rp
 
 		re, err := p.wrkPool.Exec(ctx, pld, nil)
 		if err != nil {
@@ -193,7 +201,7 @@ func (p *Plugin) getProtoRsp() *httpV1proto.Response {
 	return p.protoRespPool.Get().(*httpV1proto.Response)
 }
 
-func (p *Plugin) getProtoReq(r events.APIGatewayV2HTTPRequest) *httpV1proto.Request {
+func (p *Plugin) getProtoReq(r *events.APIGatewayV2HTTPRequest) *httpV1proto.Request {
 	req := p.protoReqPool.Get().(*httpV1proto.Request)
 
 	req.RemoteAddr = r.RequestContext.HTTP.SourceIP
@@ -203,7 +211,6 @@ func (p *Plugin) getProtoReq(r events.APIGatewayV2HTTPRequest) *httpV1proto.Requ
 	req.Header = convert(r.Headers)
 	req.Cookies = convertCookies(r.Cookies, p.log)
 	req.RawQuery = r.RawQueryString
-	req.Parsed = false
 	req.Attributes = make(map[string]*httpV1proto.HeaderValue)
 
 	return req
